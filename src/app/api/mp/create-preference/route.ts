@@ -197,7 +197,8 @@ export async function POST(req: NextRequest) {
       ...(body.cliente.telefono && {
         phone: { number: body.cliente.telefono.replace(/[^0-9]/g, "") },
       }),
-      ...(body.envio !== "showroom" && {
+      // Solo con dirección: en retiro en sucursal el checkout ya no la pide.
+      ...(body.envio !== "showroom" && !!String(body.cliente.direccion || "").trim() && {
         address: {
           zip_code: body.cliente.codigoPostal,
           street_name: body.cliente.direccion,

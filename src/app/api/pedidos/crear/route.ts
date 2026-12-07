@@ -2,6 +2,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { checkRateLimit, getClientIp, rateLimitHeaders } from "@/lib/ratelimit";
 import { ENVIO_CORREO_HABILITADO } from "@/lib/envio-config";
 import { cotizarEnvio, normalizarMedidas } from "@/lib/envio-cotizar";
+import { esProvincia, textoSucursal, type SucursalCorreo } from "@/lib/provincias";
+import { sucursalPorCodigo } from "@/lib/sucursales-correo";
 
 export const runtime = "nodejs";
 
@@ -47,6 +49,15 @@ type BodyIn = {
   envioAConvenir?: boolean;
   /** La cotización salió del estimador local (la API de Correo falló). */
   envioEstimado?: boolean;
+  /** Retiro en sucursal: la que eligió el cliente (código + provincia de la lista). */
+  sucursal?: Partial<Record<keyof SucursalCorreo, unknown>>;
+};
+
+/** Sucursal tal como se guarda con el pedido (hoja PedidosWeb, `sucursal_json`). */
+type SucursalPedido = Omit<SucursalCorreo, "lat" | "lng"> & {
+  /** true = se encontró en la lista oficial de Correo; false = la API no respondió
+   *  y se guardó lo que mandó el navegador (la dueña debería confirmarla). */
+  verificada: boolean;
 };
 
 /**
@@ -115,8 +126,80 @@ export async function POST(req: NextRequest) {
   const entrega = String(body.entrega || "").trim();
   const envioCosto = Math.max(0, Math.round(Number(body.envioCosto) || 0));
   const conEnvio = entrega === "domicilio" || entrega === "sucursal";
+
+  // ── Retiro en sucursal: la sucursal que eligió el cliente ──────────────────
+  // Se busca en la lista OFICIAL de Correo y se guardan esos datos (no los del
+  // navegador). Si la API de Correo no responde, se guarda lo que mandó el
+  // navegador marcado `verificada:false`: un problema de Correo no frena la venta.
+  // Sin sucursal (pestaña vieja, o el checkout no pudo cargar la lista) el pedido
+  // sale igual y la dueña la coordina con el cliente, como antes.
+  let sucursal: SucursalPedido | null = null;
+  const sIn = body.sucursal;
+  if (entrega === "sucursal" && sIn && sIn.codigo) {
+    const t = (v: unknown, max: number) => String(v ?? "").trim().slice(0, max);
+    const codigo = t(sIn.codigo, 10).toUpperCase();
+    const provLista = t(sIn.provincia, 1).toUpperCase();
+    if (!/^[A-Z]\d{4}$/.test(codigo) || !esProvincia(provLista)) {
+      return NextResponse.json({ ok: false, error: "sucursal_invalida" }, { status: 400 });
+    }
+    try {
+      // La provincia de la lista donde el cliente la eligió; por las dudas también
+      // la de la letra del código (hay unas pocas listadas en otra provincia).
+      // Con tope de 4 s: esta instancia puede no tener la lista en memoria (~1 MB
+      // para Buenos Aires) y la compra no puede quedar esperando a Correo. Si se
+      // pasa, el pedido sale "sin verificar" (catch de abajo).
+      let tope: ReturnType<typeof setTimeout> | undefined;
+      const buscar = async () =>
+        (await sucursalPorCodigo(provLista, codigo)) ||
+        (esProvincia(codigo[0]) && codigo[0] !== provLista ? await sucursalPorCodigo(codigo[0], codigo) : null);
+      const s = await Promise.race([
+        buscar(),
+        new Promise<never>((_, rechazar) => {
+          tope = setTimeout(() => rechazar(new Error("verificar_sucursal_timeout")), 4000);
+        }),
+      ]).finally(() => clearTimeout(tope));
+      if (!s) {
+        return NextResponse.json({ ok: false, error: "sucursal_invalida" }, { status: 409 });
+      }
+      sucursal = {
+        codigo: s.codigo,
+        nombre: s.nombre,
+        direccion: s.direccion,
+        localidad: s.localidad,
+        partido: s.partido,
+        provincia: s.provincia,
+        cp: s.cp,
+        cp4: s.cp4,
+        horario: s.horario,
+        verificada: true,
+      };
+    } catch (err) {
+      console.error("[pedidos/crear] no se pudo verificar la sucursal:", (err as Error)?.message || err);
+      const cp4 = t(sIn.cp4, 10).replace(/\D/g, "").slice(0, 4);
+      sucursal = {
+        codigo,
+        nombre: t(sIn.nombre, 80),
+        direccion: t(sIn.direccion, 120),
+        localidad: t(sIn.localidad, 80),
+        partido: t(sIn.partido, 80),
+        provincia: provLista,
+        cp: t(sIn.cp, 10).toUpperCase(),
+        cp4: cp4.length === 4 ? cp4 : "",
+        horario: t(sIn.horario, 120),
+        verificada: false,
+      };
+    }
+  }
+  // Sin verificar: el aviso va en el mismo texto, así lo ven también el mail a la
+  // tienda y el WhatsApp (la app además lo muestra aparte).
+  const entregaDetalle = sucursal
+    ? (textoSucursal(sucursal) + (sucursal.verificada ? "" : " — SIN VERIFICAR: confirmala con el cliente")).slice(0, 300)
+    : String(body.entregaDetalle || "").trim();
+
   if (ENVIO_CORREO_HABILITADO && conEnvio) {
-    const cp = String(body.envioCp || "").replace(/\D/g, "");
+    // Con sucursal, el envío va al CP de la SUCURSAL (es lo que cobra Correo); el
+    // checkout cotiza con ese mismo CP, así que los dos números coinciden.
+    const cp = (sucursal?.cp4 || String(body.envioCp || "")).replace(/\D/g, "");
     const pq = body.paquete;
     if (!/^\d{4,5}$/.test(cp) || !pq || !(Number(pq.pesoGramos) > 0)) {
       return NextResponse.json({ ok: false, error: "falta_envio" }, { status: 400 });
@@ -167,7 +250,10 @@ export async function POST(req: NextRequest) {
             }
           : null,
         entrega,
-        entregaDetalle: String(body.entregaDetalle || "").trim(),
+        entregaDetalle,
+        // Retiro en sucursal: la elegida, con los datos oficiales de Correo (null si
+        // no eligió). La app la muestra y se guarda para cargar el envío en MiCorreo.
+        sucursal,
         notas: String(body.notas || "").trim(),
         idempotencyKey: String(body.idempotencyKey || "").trim(),
         metodoPago: body.metodoPago === "mp" ? "mp" : "transferencia",

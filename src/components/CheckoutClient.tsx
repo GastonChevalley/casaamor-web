@@ -3,12 +3,14 @@
 import { useState, useMemo, useEffect, useRef, useCallback, memo } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, ShoppingBag, Loader2 } from "lucide-react";
+import { ArrowLeft, ShoppingBag, Loader2, MapPin } from "lucide-react";
 import { initMercadoPago, Payment } from "@mercadopago/sdk-react";
 import type { ConfigWeb } from "@/lib/api";
 import { useCart, type PrecioVigente } from "@/contexts/CartContext";
 import { fmtMonto, calcularPaqueteCarrito } from "@/lib/cart";
 import { ENVIO_CORREO_HABILITADO } from "@/lib/envio-config";
+import { PROVINCIAS, textoSucursal, type SucursalCorreo } from "@/lib/provincias";
+import { provinciaDesdeCp } from "@/lib/cp-provincia";
 import { trackEvent } from "@/lib/analytics";
 
 type OpcionEnvioRemota = {
@@ -241,6 +243,25 @@ export function CheckoutClient({ config }: { config: ConfigWeb }) {
   // servidor avisó que el envío cambió).
   const [reintentoCotizacion, setReintentoCotizacion] = useState(0);
 
+  // ─── Retiro en sucursal: la sucursal de Correo que elige el cliente ───────
+  // Queda guardada en el pedido: antes la dueña tenía que preguntarle por WhatsApp
+  // dónde lo iba a retirar para poder cargar el envío en MiCorreo.
+  const [sucursalSel, setSucursalSel] = useState<SucursalCorreo | null>(null);
+  // Última respuesta de /api/envios/sucursales y a qué consulta corresponde.
+  const [respSucursales, setRespSucursales] = useState<{ clave: string; ok: boolean; lista: SucursalCorreo[] }>({
+    clave: "",
+    ok: true,
+    lista: [],
+  });
+  // La provincia que eligió el cliente en el selector ("" = se adivina por el CP).
+  // Se borra al cambiar el CP: el cliente cambió de lugar.
+  const [provinciaElegida, setProvinciaElegida] = useState("");
+  const [busquedaSucursal, setBusquedaSucursal] = useState("");
+  const [reintentoSucursales, setReintentoSucursales] = useState(0);
+  // Sucursales que el servidor rechazó al confirmar (ya no figuran en Correo): no
+  // se vuelven a ofrecer aunque otra copia de la lista todavía las tenga.
+  const [sucursalesRechazadas, setSucursalesRechazadas] = useState<string[]>([]);
+
   // Asegurar SDK MP inicializado del lado cliente
   useEffect(() => {
     asegurarMPInit();
@@ -343,6 +364,9 @@ export function CheckoutClient({ config }: { config: ConfigWeb }) {
   // dos no vuelve a cotizar (por eso depende de `necesitaCotizar` y no de
   // `form.envio`).
   const necesitaCotizar = form.envio !== "showroom";
+  // Con una sucursal elegida, el envío va al CP de ESA sucursal (es lo que cobra
+  // Correo). El servidor re-cotiza con el mismo CP (/api/pedidos/crear).
+  const cpCotizar = ((form.envio === "sucursal" && sucursalSel?.cp4) || form.codigoPostal || "").trim();
   useEffect(() => {
     if (!ENVIO_CORREO_HABILITADO) return;  // envío a convenir → no se cotiza con Correo
     // Limpiar SIEMPRE la cotización anterior: si cambió el CP o el carrito, el
@@ -356,7 +380,7 @@ export function CheckoutClient({ config }: { config: ConfigWeb }) {
       setCargandoCotizacion(false);
       return;
     }
-    const cp = (form.codigoPostal || "").trim();
+    const cp = cpCotizar;
     if (!/^\d{4,5}$/.test(cp) || items.length === 0) {
       setErrorCotizacion(null);
       setCargandoCotizacion(false);
@@ -405,22 +429,99 @@ export function CheckoutClient({ config }: { config: ConfigWeb }) {
       clearTimeout(timer);
       ctrl.abort();
     };
-  }, [form.codigoPostal, necesitaCotizar, items, reintentoCotizacion]);
+  }, [cpCotizar, necesitaCotizar, items, reintentoCotizacion]);
+
+  // Sucursales de Correo cerca del CP, mientras el cliente está eligiendo una. La
+  // provincia se adivina por el CP (@/lib/cp-provincia) hasta que el cliente elige
+  // otra en el selector.
+  const eligiendoSucursal = ENVIO_CORREO_HABILITADO && form.envio === "sucursal" && !sucursalSel;
+  const cpSucursales = (form.codigoPostal || "").trim();
+  const cpSucursalesOk = /^\d{4,5}$/.test(cpSucursales);
+  const provinciaSucursal = provinciaElegida || (cpSucursalesOk ? provinciaDesdeCp(cpSucursales) || "" : "");
+  const qSucursal = busquedaSucursal.trim();
+  // La consulta vigente ("" = no hay nada que buscar). "Cargando" = todavía no
+  // llegó la respuesta de ESTA consulta (se deriva, no se setea en el efecto).
+  const consultaSucursales =
+    eligiendoSucursal && provinciaSucursal
+      ? `${cpSucursalesOk ? cpSucursales : ""}|${provinciaSucursal}|${qSucursal}|${reintentoSucursales}`
+      : "";
+  useEffect(() => {
+    if (!consultaSucursales) return;
+    const ctrl = new AbortController();
+    // Tope: si Correo no contesta, se pasa a "error" y el cliente puede seguir sin
+    // elegir sucursal (antes quedaba trabado en "Buscando sucursales…").
+    let vencido = false;
+    const tope = setTimeout(() => {
+      vencido = true;
+      ctrl.abort();
+    }, 12000);
+    const timer = setTimeout(async () => {
+      try {
+        const qs = new URLSearchParams();
+        if (cpSucursalesOk) qs.set("cp", cpSucursales);
+        qs.set("provincia", provinciaSucursal);
+        if (qSucursal) qs.set("q", qSucursal);
+        const r = await fetch(`/api/envios/sucursales?${qs}`, { signal: ctrl.signal });
+        const data = await r.json().catch(() => ({}));
+        if (ctrl.signal.aborted) throw new Error("abortado");
+        if (!r.ok || !data?.ok) throw new Error(String(data?.error || "error"));
+        setRespSucursales({
+          clave: consultaSucursales,
+          ok: true,
+          lista: Array.isArray(data.sucursales) ? data.sucursales : [],
+        });
+      } catch {
+        if (ctrl.signal.aborted && !vencido) return;
+        setRespSucursales({ clave: consultaSucursales, ok: false, lista: [] });
+      } finally {
+        clearTimeout(tope);
+      }
+    }, qSucursal ? 350 : 250);
+    return () => {
+      clearTimeout(timer);
+      clearTimeout(tope);
+      ctrl.abort();
+    };
+  }, [consultaSucursales, cpSucursalesOk, cpSucursales, provinciaSucursal, qSucursal]);
+  const estadoSucursales: "idle" | "cargando" | "ok" | "error" = !consultaSucursales
+    ? "idle"
+    : respSucursales.clave !== consultaSucursales
+      ? "cargando"
+      : !respSucursales.ok
+        ? "error"
+        : // Sin búsqueda, una lista vacía es un problema de Correo (toda provincia
+          // tiene sucursales): se trata como error para no frenar la venta.
+          respSucursales.lista.length === 0 && !qSucursal
+          ? "error"
+          : "ok";
+  // Mientras carga se sigue viendo la lista anterior (atenuada y sin poder elegir).
+  const sucursales = respSucursales.lista.filter((s) => !sucursalesRechazadas.includes(s.codigo));
 
   // ¿Se puede confirmar? Con envío por Correo hace falta la cotización: antes se
   // podía confirmar mientras cotizaba (o con la cotización fallida) y el pedido
   // salía con envío $0, que terminaba pagando la tienda.
-  const envioListo =
+  const cotizacionLista =
     form.envio === "showroom" || !ENVIO_CORREO_HABILITADO || (!cargandoCotizacion && costoEnvio > 0);
-  const motivoEnvio = envioListo
-    ? null
-    : cargandoCotizacion
+  // Retiro en sucursal: hay que elegir la sucursal. Si la lista de Correo no cargó
+  // se deja seguir igual (la dueña la coordina con el cliente): un problema de
+  // Correo no puede frenar la venta.
+  const faltaSucursal = eligiendoSucursal && estadoSucursales !== "error";
+  const envioListo = cotizacionLista && !faltaSucursal;
+  const motivoEnvio = !cotizacionLista
+    ? cargandoCotizacion
       ? "Esperá un segundo: estamos cotizando el envío."
       : errorCotizacion
         ? "No pudimos cotizar el envío. Revisá el código postal o elegí retiro en el local."
         : !/^\d{4,5}$/.test((form.codigoPostal || "").trim())
           ? "Ingresá tu código postal para cotizar el envío."
-          : "No hay costo de envío para esta opción. Probá con la otra, o con retiro en el local.";
+          : "No hay costo de envío para esta opción. Probá con la otra, o con retiro en el local."
+    : faltaSucursal
+      ? !cpSucursalesOk && !provinciaSucursal
+        ? "Ingresá tu código postal para ver las sucursales de Correo."
+        : !provinciaSucursal
+          ? "Elegí tu provincia para ver las sucursales de Correo."
+          : "Elegí la sucursal de Correo donde vas a retirar el pedido."
+      : null;
   // Con el pago de MP abierto, los datos y la entrega quedan bloqueados: el
   // pedido ya se creó con esos datos (dirección, envío) y el monto ya está fijado.
   // Antes se podía cambiar el CP con el pago abierto: el resumen mostraba un total
@@ -742,7 +843,11 @@ export function CheckoutClient({ config }: { config: ConfigWeb }) {
       form.notas.trim(),
       metodo,
       form.envio,
-      form.envio === "showroom" ? "" : `${form.direccion}|${form.ciudad}|${form.codigoPostal}`.trim(),
+      form.envio === "showroom"
+        ? ""
+        : form.envio === "sucursal"
+          ? `${sucursalSel?.codigo || ""}|${form.codigoPostal}`.trim()
+          : `${form.direccion}|${form.ciudad}|${form.codigoPostal}`.trim(),
       costoEnvio,
     ].join("#");
   }
@@ -765,8 +870,13 @@ export function CheckoutClient({ config }: { config: ConfigWeb }) {
       // con lo que pagó el cliente.
       paquete: calcularPaqueteCarrito(items),
       entrega: form.envio,
-      entregaDetalle:
-        form.envio === "showroom" ? "" : `${form.direccion}, ${form.ciudad}, CP ${form.codigoPostal}`,
+      entregaDetalle: textoEntregaDetalle(),
+      // La sucursal elegida (el servidor la busca en la lista oficial de Correo y
+      // guarda esos datos). `provincia` = la de la lista donde se eligió.
+      sucursal:
+        form.envio === "sucursal" && sucursalSel
+          ? { ...sucursalSel, provincia: provinciaSucursal || sucursalSel.provincia }
+          : null,
       notas: form.notas,
       idempotencyKey,
       metodoPago: metodo,
@@ -774,9 +884,20 @@ export function CheckoutClient({ config }: { config: ConfigWeb }) {
       reemplazaClave: pwMpPedidoPrevio().clave,
       // El servidor re-cotiza el envío con este CP y el paquete: no se confía en el
       // costo que manda el navegador.
-      envioCp: form.envio === "showroom" ? "" : form.codigoPostal.trim(),
+      envioCp: form.envio === "showroom" ? "" : cpCotizar,
       envioEstimado: cotizacionEstimada && form.envio !== "showroom",
     };
+  }
+
+  /** A dónde va el pedido, en una línea (mails, app y WhatsApp). */
+  function textoEntregaDetalle(): string {
+    if (form.envio === "showroom") return "";
+    if (form.envio === "sucursal") {
+      return sucursalSel
+        ? textoSucursal(sucursalSel)
+        : `Sucursal a coordinar con el cliente — CP ${form.codigoPostal.trim()}`;
+    }
+    return `${form.direccion}, ${form.ciudad}, CP ${form.codigoPostal}`;
   }
 
   /**
@@ -836,6 +957,16 @@ export function CheckoutClient({ config }: { config: ConfigWeb }) {
       setError("El costo del envío se actualizó. Revisá el total y confirmá de nuevo.");
       return true;
     }
+    // La sucursal ya no figura en la lista de Correo (cerró o dejó de recibir
+    // retiros): se vuelve a mostrar la lista para que elija otra.
+    if (data?.error === "sucursal_invalida") {
+      const rechazada = sucursalSel?.codigo;
+      if (rechazada) setSucursalesRechazadas((prev) => (prev.includes(rechazada) ? prev : [...prev, rechazada]));
+      setSucursalSel(null);
+      setReintentoSucursales((n) => n + 1);
+      setError("La sucursal que elegiste ya no está disponible para retiros. Elegí otra, por favor.");
+      return true;
+    }
     if (data?.error === "pago_en_revision") {
       setError(
         "Tu pago anterior está en revisión en Mercado Pago (puede tardar hasta 48 h). " +
@@ -853,10 +984,13 @@ export function CheckoutClient({ config }: { config: ConfigWeb }) {
   function validar(): string | null {
     if (!form.nombre.trim()) return "Ingresá tu nombre.";
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(form.email.trim())) return "Email inválido.";
-    if (form.envio !== "showroom") {
+    if (form.envio === "domicilio") {
       if (!form.direccion.trim()) return "Ingresá la dirección de envío.";
       if (!form.ciudad.trim()) return "Ingresá la ciudad.";
-      if (!/^\d{4,5}$/.test(form.codigoPostal.trim())) return "Código postal inválido.";
+    }
+    // Retiro en sucursal: alcanza con el CP (la sucursal la controla `motivoEnvio`).
+    if (form.envio !== "showroom" && !/^\d{4,5}$/.test(form.codigoPostal.trim())) {
+      return "Código postal inválido.";
     }
     return null;
   }
@@ -894,7 +1028,7 @@ export function CheckoutClient({ config }: { config: ConfigWeb }) {
           ? "Retiro en local (Benavidez / Pacheco)"
           : form.envio === "domicilio"
             ? `Envío a domicilio${ENVIO_CORREO_HABILITADO ? "" : " (a convenir)"} (${form.direccion}, ${form.ciudad}, CP ${form.codigoPostal})`
-            : `Retiro en sucursal Correo Argentino (${form.ciudad}, CP ${form.codigoPostal})`;
+            : `Retiro en sucursal Correo Argentino: ${textoEntregaDetalle()}`;
       const msg = [
         `Hola CasaAmor! Quiero coordinar una compra por transferencia / efectivo:`,
         "",
@@ -1046,8 +1180,9 @@ export function CheckoutClient({ config }: { config: ConfigWeb }) {
             nombre: form.nombre,
             email: form.email,
             telefono: form.telefono,
-            direccion: form.envio !== "showroom" ? form.direccion : "",
-            ciudad: form.envio !== "showroom" ? form.ciudad : "",
+            // En retiro en sucursal no se pide la dirección del cliente.
+            direccion: form.envio === "domicilio" ? form.direccion : "",
+            ciudad: form.envio === "domicilio" ? form.ciudad : "",
             codigoPostal: form.envio !== "showroom" ? form.codigoPostal : "",
             notas: form.notas,
           },
@@ -1300,37 +1435,89 @@ export function CheckoutClient({ config }: { config: ConfigWeb }) {
 
             {form.envio !== "showroom" && (
               <div className="mt-4 grid sm:grid-cols-2 gap-4">
-                <Campo label="Dirección" required className="sm:col-span-2">
-                  <input
-                    type="text"
-                    value={form.direccion}
-                    onChange={(e) => actualizar("direccion", e.target.value)}
-                    className={inputClass}
-                    placeholder="Calle, número, depto"
-                    required
-                  />
-                </Campo>
-                <Campo label="Ciudad" required>
-                  <input
-                    type="text"
-                    value={form.ciudad}
-                    onChange={(e) => actualizar("ciudad", e.target.value)}
-                    className={inputClass}
-                    required
-                  />
-                </Campo>
+                {/* Retiro en sucursal: no hace falta la dirección del cliente. */}
+                {form.envio === "domicilio" && (
+                  <>
+                    <Campo label="Dirección" required className="sm:col-span-2">
+                      <input
+                        type="text"
+                        value={form.direccion}
+                        onChange={(e) => actualizar("direccion", e.target.value)}
+                        className={inputClass}
+                        placeholder="Calle, número, depto"
+                        required
+                      />
+                    </Campo>
+                    <Campo label="Ciudad" required>
+                      <input
+                        type="text"
+                        value={form.ciudad}
+                        onChange={(e) => actualizar("ciudad", e.target.value)}
+                        className={inputClass}
+                        required
+                      />
+                    </Campo>
+                  </>
+                )}
                 <Campo label="Código postal" required>
                   <input
                     type="text"
                     value={form.codigoPostal}
-                    onChange={(e) => actualizar("codigoPostal", e.target.value)}
+                    onChange={(e) => {
+                      // Otro CP = otro lugar: la sucursal elegida y la provincia elegida
+                      // a mano ya no valen (antes quedaban, y el precio no cambiaba porque
+                      // se cotiza al CP de la sucursal: nada avisaba del error).
+                      if (e.target.value.trim() !== form.codigoPostal.trim()) {
+                        setSucursalSel(null);
+                        setProvinciaElegida("");
+                      }
+                      actualizar("codigoPostal", e.target.value);
+                    }}
                     className={inputClass}
                     inputMode="numeric"
                     pattern="\d{4,5}"
                     required
                   />
                 </Campo>
+                {form.envio === "sucursal" && ENVIO_CORREO_HABILITADO && (
+                  <Campo label="Provincia" required>
+                    <select
+                      value={provinciaSucursal}
+                      onChange={(e) => {
+                        setProvinciaElegida(e.target.value);
+                        setSucursalSel(null);
+                        setBusquedaSucursal("");
+                      }}
+                      className={inputClass}
+                    >
+                      <option value="">Elegí tu provincia</option>
+                      {PROVINCIAS.map((p) => (
+                        <option key={p.codigo} value={p.codigo}>
+                          {p.nombre}
+                        </option>
+                      ))}
+                    </select>
+                  </Campo>
+                )}
               </div>
+            )}
+
+            {form.envio === "sucursal" && ENVIO_CORREO_HABILITADO && (
+              <SelectorSucursal
+                seleccionada={sucursalSel}
+                lista={sucursales}
+                estado={estadoSucursales}
+                busqueda={busquedaSucursal}
+                hayCp={cpSucursalesOk}
+                hayProvincia={!!provinciaSucursal}
+                onBuscar={setBusquedaSucursal}
+                onElegir={(s) => {
+                  setSucursalSel(s);
+                  trackEvent("checkout_sucursal_elegida", { provincia: provinciaSucursal });
+                }}
+                onCambiar={() => setSucursalSel(null)}
+                onReintentar={() => setReintentoSucursales((n) => n + 1)}
+              />
             )}
 
             <Campo label="Notas (opcional)" className="mt-4">
@@ -1841,6 +2028,144 @@ function Campo({
       </span>
       {children}
     </label>
+  );
+}
+
+/** Link a Google Maps con las coordenadas de la sucursal (o null si no tiene). */
+function linkMapa(s: SucursalCorreo): string | null {
+  if (s.lat == null || s.lng == null) return null;
+  return `https://www.google.com/maps/search/?api=1&query=${s.lat},${s.lng}`;
+}
+
+/** Lugar de la sucursal en una línea: "Av Benavidez 2680, Benavidez (Tigre)". */
+function lugarSucursal(s: SucursalCorreo): string {
+  const partido = s.partido && s.partido.toLowerCase() !== s.localidad.toLowerCase() ? ` (${s.partido})` : "";
+  return [s.direccion, s.localidad].filter(Boolean).join(", ") + partido;
+}
+
+/**
+ * Elegir la sucursal de Correo donde el cliente retira el pedido. Con una elegida
+ * muestra solo esa (más "Cambiar"); si no, el buscador y la lista ordenada por
+ * cercanía al CP.
+ */
+function SelectorSucursal({
+  seleccionada,
+  lista,
+  estado,
+  busqueda,
+  hayCp,
+  hayProvincia,
+  onBuscar,
+  onElegir,
+  onCambiar,
+  onReintentar,
+}: {
+  seleccionada: SucursalCorreo | null;
+  lista: SucursalCorreo[];
+  estado: "idle" | "cargando" | "ok" | "error";
+  busqueda: string;
+  hayCp: boolean;
+  hayProvincia: boolean;
+  onBuscar: (q: string) => void;
+  onElegir: (s: SucursalCorreo) => void;
+  onCambiar: () => void;
+  onReintentar: () => void;
+}) {
+  if (seleccionada) {
+    const mapa = linkMapa(seleccionada);
+    return (
+      <div className="mt-4 rounded-lg border-2 border-burgundy bg-cream-light p-4" data-sucursal={seleccionada.codigo}>
+        <div className="text-xs uppercase tracking-wider text-ink/60 mb-1">Retirás en la sucursal</div>
+        <div className="font-semibold text-burgundy">{seleccionada.nombre}</div>
+        <div className="text-sm text-ink/80">{lugarSucursal(seleccionada)}</div>
+        {seleccionada.horario && <div className="text-xs text-ink/60 mt-1">Horario: {seleccionada.horario}</div>}
+        <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm">
+          <button type="button" onClick={onCambiar} className="underline text-burgundy hover:text-gold">
+            Cambiar sucursal
+          </button>
+          {mapa && (
+            <a href={mapa} target="_blank" rel="noopener noreferrer" className="underline text-ink/70 hover:text-gold">
+              Ver en el mapa
+            </a>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-4">
+      <div className="text-xs uppercase tracking-wider text-ink/60 mb-1">
+        Sucursal donde retirás<span className="text-red-700 ml-0.5">*</span>
+      </div>
+      {!hayCp && !hayProvincia ? (
+        <p className="text-sm text-ink/60 italic">Ingresá tu código postal para ver las sucursales cercanas.</p>
+      ) : !hayProvincia ? (
+        <p className="text-sm text-ink/60 italic">Elegí tu provincia para ver las sucursales.</p>
+      ) : (
+        <>
+          <input
+            type="search"
+            value={busqueda}
+            onChange={(e) => onBuscar(e.target.value)}
+            // Enter en el buscador NO confirma el pedido (con la lista caída el botón
+            // está habilitado y se confirmaba sin sucursal).
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.preventDefault();
+            }}
+            className={inputClass}
+            placeholder="Buscar por localidad, calle o nombre"
+            aria-label="Buscar sucursal"
+          />
+          {estado === "cargando" && (
+            <div className="mt-2 inline-flex items-center gap-2 text-sm text-ink/70">
+              <Loader2 size={14} className="animate-spin" />
+              Buscando sucursales…
+            </div>
+          )}
+          {estado === "error" && (
+            <div className="mt-2 text-sm text-burgundy bg-rose/10 border border-rose/30 rounded p-2 flex items-center justify-between gap-3">
+              <span>
+                No pudimos cargar las sucursales de Correo. Podés seguir igual: te escribimos para coordinar dónde
+                retirarlo.
+              </span>
+              <button type="button" onClick={onReintentar} className="shrink-0 text-xs underline hover:text-gold">
+                Reintentar
+              </button>
+            </div>
+          )}
+          {estado === "ok" && lista.length === 0 && (
+            <p className="mt-2 text-sm text-ink/60 italic">
+              No encontramos sucursales{busqueda.trim() ? ` con “${busqueda.trim()}”` : ""}. Probá con otra búsqueda.
+            </p>
+          )}
+          {(estado === "ok" || estado === "cargando") && lista.length > 0 && (
+            <ul
+              className={`mt-2 max-h-80 overflow-y-auto space-y-2 pr-1 ${estado === "cargando" ? "opacity-50" : ""}`}
+              aria-label="Sucursales de Correo Argentino"
+            >
+              {lista.map((s) => (
+                <li key={s.codigo}>
+                  <button
+                    type="button"
+                    disabled={estado !== "ok"}
+                    onClick={() => onElegir(s)}
+                    className="flex w-full items-start gap-2 text-left rounded-lg border border-burgundy/15 bg-cream-light/50 p-3 hover:border-burgundy/40 disabled:cursor-wait"
+                  >
+                    <MapPin size={16} className="mt-0.5 shrink-0 text-burgundy/60" aria-hidden />
+                    <span className="min-w-0">
+                      <span className="block font-semibold text-burgundy text-sm">{s.nombre}</span>
+                      <span className="block text-sm text-ink/80">{lugarSucursal(s)}</span>
+                      {s.horario && <span className="block text-xs text-ink/55 mt-0.5">{s.horario}</span>}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
   );
 }
 
