@@ -3,6 +3,7 @@
 import { ArrowRight } from "lucide-react";
 import { cloudinaryUrl } from "@/lib/img";
 import type { ProductoLite } from "@/lib/clientCatalogo";
+import { textoDescuento } from "@/lib/cartel-oferta";
 
 function fmtMonto(n: number): string {
   return "$" + Math.round(Number(n) || 0).toLocaleString("es-AR");
@@ -130,7 +131,7 @@ export function SearchDropdown({
                     </span>
                     {enOferta && (
                       <span className="text-[10px] bg-gold text-burgundy font-semibold px-1.5 py-0.5 rounded">
-                        {p.descOfertaPct}% OFF
+                        {textoDescuento(p.descOfertaPct)}
                       </span>
                     )}
                   </div>

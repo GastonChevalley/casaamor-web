@@ -50,6 +50,15 @@ export function cartelOfertaDesdeConfig(config: ConfigWeb | null | undefined): C
   };
 }
 
+/**
+ * "20% OFF" con el mismo % que usa el precio: 12,5 se muestra "12,5% OFF", no "13%"
+ * (no anunciar más descuento del que hay). Hasta 1 decimal, con coma.
+ */
+export function textoDescuento(pct: unknown): string {
+  const n = Math.round((Number(pct) || 0) * 10) / 10;
+  return String(n).replace(".", ",") + "% OFF";
+}
+
 /** Texto a mostrar ("" = sin cartel). No mira la oferta: eso lo decide quien llama. */
 export function textoCartelOferta(
   item: { cartelOferta?: string; sinCartel?: boolean },

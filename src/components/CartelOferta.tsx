@@ -1,4 +1,4 @@
-import type { CartelOfertaConfig } from "@/lib/cartel-oferta";
+import { textoDescuento, type CartelOfertaConfig } from "@/lib/cartel-oferta";
 
 /**
  * Cartel de texto sobre la foto de un producto en oferta (arriba a la izquierda).
@@ -42,7 +42,7 @@ export function PildoraDescuento({ pct, grande = false }: { pct: number; grande?
         grande ? "px-2 py-1 text-sm" : "px-1.5 py-[3px] text-[10px] sm:text-[11px]"
       }`}
     >
-      {Math.round(Number(pct) || 0)}% OFF
+      {textoDescuento(pct)}
     </span>
   );
 }
