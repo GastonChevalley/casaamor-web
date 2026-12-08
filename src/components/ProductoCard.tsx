@@ -6,6 +6,8 @@ import { ShoppingBag, Check } from "lucide-react";
 import type { Producto, Variante } from "@/lib/api";
 import { cloudinaryUrl } from "@/lib/img";
 import { useCart } from "@/contexts/CartContext";
+import { textoCartelOferta, type CartelOfertaConfig } from "@/lib/cartel-oferta";
+import { CartelOferta, PildoraDescuento } from "./CartelOferta";
 
 function fmtMonto(n: number): string {
   return "$" + Math.round(Number(n) || 0).toLocaleString("es-AR");
@@ -47,9 +49,12 @@ function resolveEstilo(estilo: string | undefined | null): CardEstilo {
 export function ProductoCard({
   producto,
   estilo,
+  cartel,
 }: {
   producto: Producto;
   estilo?: string | null;
+  /** Cartel de oferta general + colores (ConfigWeb). Sin esto solo se usa el cartel propio del producto. */
+  cartel?: CartelOfertaConfig | null;
 }) {
   const styleKey = resolveEstilo(estilo);
   const cardClasses = CARD_STYLES[styleKey];
@@ -86,6 +91,8 @@ export function ProductoCard({
         stock: varianteActual.stock,
         oferta: varianteActual.oferta,
         descOfertaPct: varianteActual.descOfertaPct,
+        cartelOferta: varianteActual.cartelOferta,
+        sinCartel: varianteActual.sinCartel,
         fotos:
           varianteActual.fotos && varianteActual.fotos.length > 0
             ? varianteActual.fotos
@@ -103,6 +110,8 @@ export function ProductoCard({
       stock: producto.stock,
       oferta: producto.oferta,
       descOfertaPct: producto.descOfertaPct,
+      cartelOferta: producto.cartelOferta,
+      sinCartel: producto.sinCartel,
       fotos:
         producto.fotos && producto.fotos.length > 0
           ? producto.fotos
@@ -199,6 +208,8 @@ export function ProductoCard({
 
   const hayStock = datos.stock > 0;
   const mostrarQuickAdd = hayStock;
+  // Cartel de texto sobre la foto: solo en oferta y con stock.
+  const textoCartel = enOferta && hayStock ? textoCartelOferta(datos, cartel) : "";
 
   return (
     <Link
@@ -226,11 +237,9 @@ export function ProductoCard({
             {inicial(producto.nombre)}
           </span>
         )}
-        {enOferta && (
-          <span className="absolute top-3 left-3 bg-gold text-burgundy text-[11px] font-semibold px-2 py-1 rounded z-10">
-            −{datos.descOfertaPct}%
-          </span>
-        )}
+        {/* El % de descuento va al lado del precio; arriba a la izquierda queda
+            el cartel de texto (si el producto/la config lo tienen). */}
+        <CartelOferta texto={textoCartel} cfg={cartel} />
         {!hayStock && (
           <span className="absolute top-3 right-3 bg-ink/80 text-cream-light text-[10px] font-semibold px-2 py-1 rounded z-10">
             SIN STOCK
@@ -270,11 +279,12 @@ export function ProductoCard({
               {fmtMonto(datos.precioEft)}
             </span>
           )}
-          {/* L1: precio EFT (anchor) + label */}
+          {/* L1: precio EFT (anchor) + "20% OFF" si hay oferta + label */}
           <div className="flex items-baseline gap-1.5 flex-wrap">
             <span className="text-[15px] font-semibold text-burgundy">
               {fmtMonto(precioEftConOferta)}
             </span>
+            {enOferta && <PildoraDescuento pct={datos.descOfertaPct} />}
             <span className="text-[10px] uppercase tracking-wider text-ink/50">
               efectivo / transferencia
             </span>

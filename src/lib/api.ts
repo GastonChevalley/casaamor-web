@@ -62,6 +62,8 @@ export type Variante = {
   stock: number;
   oferta: boolean;
   descOfertaPct: number;
+  cartelOferta?: string;   // cartel propio sobre la foto ("" = usar el general)
+  sinCartel?: boolean;     // el producto desactivó el cartel aunque esté en oferta
   fotoUrl?: string;
   fotos?: string[];
   disponible: boolean;
@@ -76,6 +78,8 @@ export type Producto = {
   stock: number;
   oferta: boolean;
   descOfertaPct: number;
+  cartelOferta?: string;   // cartel propio sobre la foto ("" = usar el general) — ver lib/cartel-oferta.ts
+  sinCartel?: boolean;     // el producto desactivó el cartel aunque esté en oferta
   categoriaId?: string;
   categoriaIdsExtra?: string[];   // categorías adicionales tipo "tags" — Addendum 72
   fotoUrl?: string;          // primera foto (backward-compat)
@@ -172,6 +176,11 @@ const CONFIGWEB_FALLBACK: ConfigWeb = {
   card_estilo: "clasico",
   card_estilo_home: "clasico",
   card_columnas_home: "3",
+  // Cartel de oferta sobre la foto. Texto vacío = sin cartel general; colores
+  // vacíos = los de la marca (bordó + crema). Ver lib/cartel-oferta.ts.
+  cartel_oferta_texto: "",
+  cartel_oferta_color_fondo: "",
+  cartel_oferta_color_texto: "",
 };
 
 const MENU_FALLBACK: MenuItem[] = [

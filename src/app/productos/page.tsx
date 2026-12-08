@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { obtenerCatalogo, obtenerCategorias, obtenerConfigWeb } from "@/lib/api";
 import { CatalogoClient } from "@/components/CatalogoClient";
+import { cartelOfertaDesdeConfig } from "@/lib/cartel-oferta";
 
 type SearchParams = Promise<{ cat?: string; sub?: string }>;
 
@@ -109,6 +110,7 @@ export default async function ProductosPage({
           catActualSlug={catActual?.slug || ""}
           subActualSlug={subActual?.slug || ""}
           cardEstilo={cardEstilo}
+          cartel={cartelOfertaDesdeConfig(configWeb)}
         />
       )}
     </div>

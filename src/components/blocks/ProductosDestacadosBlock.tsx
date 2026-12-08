@@ -2,6 +2,7 @@ import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import { obtenerCatalogo, obtenerConfigWeb, type Producto } from "../../lib/api";
 import { ProductoCard } from "../ProductoCard";
+import { cartelOfertaDesdeConfig } from "../../lib/cartel-oferta";
 
 export type ProductosDestacadosBlockConfig = {
   titulo?: string;
@@ -29,6 +30,7 @@ export async function ProductosDestacadosBlock({
   const modo = config.modo || "destacados";
   // Estilo del home: key propia con fallback a la del catálogo (backward compat).
   const cardEstilo = configWeb.card_estilo_home || configWeb.card_estilo || "clasico";
+  const cartel = cartelOfertaDesdeConfig(configWeb);
 
   let productos: Producto[] = [];
   if (modo === "skus" && Array.isArray(config.skus)) {
@@ -74,7 +76,7 @@ export async function ProductosDestacadosBlock({
       ) : (
         <div className={`grid gap-3 sm:gap-6 grid-cols-2 ${gridClass}`}>
           {productos.map((p) => (
-            <ProductoCard key={p.sku} producto={p} estilo={cardEstilo} />
+            <ProductoCard key={p.sku} producto={p} estilo={cardEstilo} cartel={cartel} />
           ))}
         </div>
       )}

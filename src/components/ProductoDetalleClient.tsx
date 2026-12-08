@@ -11,6 +11,8 @@ import { ProductoGaleria } from "@/components/ProductoGaleria";
 import { renderMarkdownSeguro } from "@/lib/sanitize";
 import { trackWhatsappClick, trackEvent } from "@/lib/analytics";
 import { useCart } from "@/contexts/CartContext";
+import { cartelOfertaDesdeConfig, textoCartelOferta } from "@/lib/cartel-oferta";
+import { CartelOferta, PildoraDescuento } from "@/components/CartelOferta";
 
 function fmtMonto(n: number): string {
   return "$" + Math.round(Number(n) || 0).toLocaleString("es-AR");
@@ -66,6 +68,8 @@ export function ProductoDetalleClient({
         stock: varianteActual.stock,
         oferta: varianteActual.oferta,
         descOfertaPct: varianteActual.descOfertaPct,
+        cartelOferta: varianteActual.cartelOferta,
+        sinCartel: varianteActual.sinCartel,
         fotos: (varianteActual.fotos && varianteActual.fotos.length > 0)
           ? varianteActual.fotos
           : (producto.fotos && producto.fotos.length > 0
@@ -80,6 +84,8 @@ export function ProductoDetalleClient({
       stock: producto.stock,
       oferta: producto.oferta,
       descOfertaPct: producto.descOfertaPct,
+      cartelOferta: producto.cartelOferta,
+      sinCartel: producto.sinCartel,
       fotos: (producto.fotos && producto.fotos.length > 0
         ? producto.fotos
         : (producto.fotoUrl ? [producto.fotoUrl] : [])),
@@ -153,19 +159,16 @@ export function ProductoDetalleClient({
   }
 
   const stock = Number(datos.stock) || 0;
+  // Cartel de texto sobre la foto (solo en oferta y con stock). El % va al lado del precio.
+  const cartelCfg = useMemo(() => cartelOfertaDesdeConfig(config), [config]);
+  const textoCartel = enOferta && hayStock ? textoCartelOferta(datos, cartelCfg) : "";
 
   return (
     <div className="grid grid-cols-1 md:grid-cols-2 gap-8 md:gap-12">
       <ProductoGaleria
         fotos={datos.fotos}
         nombre={producto.nombre}
-        badge={
-          enOferta ? (
-            <span className="absolute top-3 left-3 bg-gold text-burgundy text-sm font-semibold px-3 py-1.5 rounded z-10">
-              −{datos.descOfertaPct}%
-            </span>
-          ) : null
-        }
+        badge={textoCartel ? <CartelOferta texto={textoCartel} cfg={cartelCfg} grande /> : null}
       />
 
       {/* Info */}
@@ -201,6 +204,7 @@ export function ProductoDetalleClient({
             <span className="text-3xl font-semibold text-burgundy">
               {fmtMonto(precioEftFinal)}
             </span>
+            {enOferta && <PildoraDescuento pct={datos.descOfertaPct} grande />}
             {enOferta && (
               <span className="text-base text-ink/40 line-through">
                 {fmtMonto(datos.precioEft)}

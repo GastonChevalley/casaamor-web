@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Check, X } from "lucide-react";
 import type { Producto, Categoria } from "@/lib/api";
 import { ProductoCard } from "./ProductoCard";
+import type { CartelOfertaConfig } from "@/lib/cartel-oferta";
 
 export function CatalogoClient({
   productos,
@@ -12,12 +13,14 @@ export function CatalogoClient({
   catActualSlug = "",
   subActualSlug = "",
   cardEstilo,
+  cartel,
 }: {
   productos: Producto[];
   categorias?: Categoria[];
   catActualSlug?: string;
   subActualSlug?: string;
   cardEstilo?: string | null;
+  cartel?: CartelOfertaConfig | null;
 }) {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -187,7 +190,7 @@ export function CatalogoClient({
       ) : (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-6">
           {filtrados.map((p) => (
-            <ProductoCard key={p.sku} producto={p} estilo={cardEstilo} />
+            <ProductoCard key={p.sku} producto={p} estilo={cardEstilo} cartel={cartel} />
           ))}
         </div>
       )}

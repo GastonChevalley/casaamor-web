@@ -4,6 +4,7 @@ import { notFound } from "next/navigation";
 import { ArrowLeft } from "lucide-react";
 import { obtenerProducto, obtenerConfigWeb } from "@/lib/api";
 import { ProductoDetalleClient } from "@/components/ProductoDetalleClient";
+import { cartelOfertaDesdeConfig } from "@/lib/cartel-oferta";
 import { RelacionadosSection } from "@/components/RelacionadosSection";
 import { siteUrl } from "@/lib/site";
 import { cloudinaryUrl } from "@/lib/img";
@@ -130,6 +131,7 @@ export default async function ProductoDetallePage({ params }: { params: Params }
       <RelacionadosSection
         productos={producto.relacionados || []}
         cardEstilo={cardEstilo}
+        cartel={cartelOfertaDesdeConfig(config)}
       />
     </>
   );

@@ -130,7 +130,7 @@ export function SearchDropdown({
                     </span>
                     {enOferta && (
                       <span className="text-[10px] bg-gold text-burgundy font-semibold px-1.5 py-0.5 rounded">
-                        −{p.descOfertaPct}%
+                        {p.descOfertaPct}% OFF
                       </span>
                     )}
                   </div>

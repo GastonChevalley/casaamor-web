@@ -1,5 +1,6 @@
 import type { Producto } from "@/lib/api";
 import { ProductoCard } from "./ProductoCard";
+import type { CartelOfertaConfig } from "@/lib/cartel-oferta";
 
 /**
  * Sección "También te puede interesar" al pie del detalle del producto.
@@ -11,9 +12,11 @@ import { ProductoCard } from "./ProductoCard";
 export function RelacionadosSection({
   productos,
   cardEstilo,
+  cartel,
 }: {
   productos: Producto[];
   cardEstilo?: string | null;
+  cartel?: CartelOfertaConfig | null;
 }) {
   if (!productos || productos.length === 0) return null;
   return (
@@ -23,7 +26,7 @@ export function RelacionadosSection({
       </h2>
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-6">
         {productos.slice(0, 4).map((p) => (
-          <ProductoCard key={p.sku} producto={p} estilo={cardEstilo} />
+          <ProductoCard key={p.sku} producto={p} estilo={cardEstilo} cartel={cartel} />
         ))}
       </div>
     </section>
